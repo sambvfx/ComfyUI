@@ -8,6 +8,7 @@ import nodes
 import folder_paths
 import execution
 from comfy_execution.jobs import JobStatus, get_job, get_all_jobs
+from comfy_execution.graph_convert import is_rich_workflow, convert_rich_workflow_to_prompt, WorkflowConversionError
 import uuid
 import urllib
 import json
@@ -865,10 +866,43 @@ class PromptServer():
             queue_info['queue_pending'] = _remove_sensitive_from_queue(current_queue[1])
             return web.json_response(queue_info)
 
+        @routes.post("/convert_workflow")
+        async def convert_workflow(request):
+            json_data = await request.json()
+            if not is_rich_workflow(json_data):
+                return web.json_response(
+                    {"error": "Request body is not a rich workflow (expected 'nodes' and 'links' arrays)"},
+                    status=400,
+                )
+            try:
+                result = convert_rich_workflow_to_prompt(json_data)
+            except WorkflowConversionError as e:
+                error = {
+                    "type": "workflow_conversion_error",
+                    "message": str(e),
+                    "details": "Failed to convert rich workflow to API format",
+                    "extra_info": {"conversion_errors": e.errors}
+                }
+                return web.json_response({"error": error, "node_errors": {}}, status=400)
+            return web.json_response(result)
+
         @routes.post("/prompt")
         async def post_prompt(request):
             logging.info("got prompt")
             json_data =  await request.json()
+
+            if is_rich_workflow(json_data):
+                try:
+                    json_data = convert_rich_workflow_to_prompt(json_data)
+                except WorkflowConversionError as e:
+                    error = {
+                        "type": "workflow_conversion_error",
+                        "message": str(e),
+                        "details": "Failed to convert rich workflow to API format",
+                        "extra_info": {"conversion_errors": e.errors}
+                    }
+                    return web.json_response({"error": error, "node_errors": {}}, status=400)
+
             json_data = self.trigger_on_prompt(json_data)
 
             if "number" in json_data:
